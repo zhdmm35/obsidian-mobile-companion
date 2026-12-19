@@ -277,3 +277,17 @@ test('debounce: burst of file events fires exactly once', async (t) => {
 
   await watcher.close();
 });
+
+test('missing local tracking ref is fetched without changing the previewed remote branch', async t => {
+  const { work, rem } = await makeSandbox(t);
+  await sh(work, ['branch', '-m', 'desktop']);
+  await sh(work, ['remote', 'rename', 'origin', 'notes']);
+  await sh(work, ['update-ref', '-d', 'refs/remotes/notes/main']);
+  await sh(work, ['config', 'status.showUntrackedFiles', 'no']);
+  const { preview } = await import('../src/preview.js');
+  assert.equal((await preview(work)).remoteBranch, 'main');
+  await writeFile(path.join(work, 'desktop.md'), 'desktop');
+  await createSync({ vaultPath: work }).syncOnce('manual');
+  assert.equal((await sh(rem, ['show', 'main:desktop.md'])).stdout, 'desktop');
+  assert.equal((await sh(rem, ['for-each-ref', 'refs/heads/desktop'])).stdout, '');
+});

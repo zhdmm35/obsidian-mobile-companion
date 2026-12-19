@@ -26,3 +26,15 @@ fun parseRepoInput(raw: String): Pair<String, String>? {
     if (!Regex("^[A-Za-z0-9._-]+$").matches(repo)) return null
     return owner to repo
 }
+
+/** 电脑端二维码和复制配置使用相同的版本化格式，只携带仓库与远端分支。 */
+internal data class PhoneConfig(val owner: String, val repo: String, val branch: String)
+
+internal fun parsePhoneConfig(raw: String): PhoneConfig? {
+    val match = Regex("""vaultsync:v1:([A-Za-z0-9-]+)/([A-Za-z0-9._-]+):([^:\s]+)""")
+        .matchEntire(raw.trim()) ?: return null
+    val (owner, repo, encoded) = match.destructured
+    val branch = runCatching { java.net.URLDecoder.decode(encoded, "UTF-8") }.getOrNull() ?: return null
+    if (repo == "." || repo == ".." || branch.isBlank() || branch.any { it.isISOControl() || it.isWhitespace() }) return null
+    return PhoneConfig(owner, repo, branch)
+}

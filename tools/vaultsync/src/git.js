@@ -49,6 +49,24 @@ function nowStamp() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+// 跟踪引用可能尚待 fetch，不能因此改为推送到 origin/本地分支。
+export async function trackingTarget(runGit, branch) {
+  const read = async (...args) => (await runGit(args)).stdout.trim();
+  const optional = async key => {
+    try { return await read('config', '--get', key); }
+    catch (error) { if (error.code === 1) return ''; throw error; }
+  };
+  const remote = await optional('branch.' + branch + '.remote');
+  const remoteRef = await optional('branch.' + branch + '.merge');
+  if (!remote && !remoteRef) return { remote: 'origin', remoteRef: null, upstream: null };
+  if (!remote || !remoteRef.startsWith('refs/heads/') || remote === '.') {
+    throw new Error('分支跟踪配置不完整或不是远端分支，请先核对。');
+  }
+  const upstream = await read('for-each-ref', '--format=%(upstream)', 'refs/heads/' + branch);
+  if (!upstream) throw new Error('找不到远端跟踪引用，请检查分支及 fetch 配置。');
+  return { remote, remoteRef, upstream };
+}
+
 /**
  * 创建 syncOnce。所有触发方式（startup/watcher/periodic/manual）共用同一个函数，
  * 内部用 Promise 链做进程内互斥锁：同一时间只跑一个 git 流程。
@@ -75,8 +93,10 @@ export function createSync({ vaultPath, log = () => {}, runGit = makeRunner(vaul
       throw new SyncError('detached', 'detached HEAD，跳过同步');
     }
 
-    // 1. 本地有修改 → add + commit（无修改不产生空 commit）
-    const status = (await runGit(['status', '--porcelain'])).stdout;
+    const { remote, remoteRef, upstream } = await trackingTarget(runGit, branch);
+
+    // 本地有修改 → add + commit（无修改不产生空 commit）
+    const status = (await runGit(['status', '--porcelain', '-uall', '--no-renames'])).stdout;
     const changed = status.split('\n').filter(Boolean);
     let committed = 0;
     if (changed.length > 0) {
@@ -88,23 +108,9 @@ export function createSync({ vaultPath, log = () => {}, runGit = makeRunner(vaul
       log('Commit created');
     }
 
-    // 2. 确定当前 branch 的 upstream（不假设 main）
-    let upstream = null;
-    try {
-      upstream = (await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])).stdout.trim() || null;
-    } catch {
-      upstream = null;
-    }
-    // 读取 Git 的实际跟踪配置：本地分支名、远端分支名和 fetch 后的引用名可以不同。
-    const remote = upstream
-      ? (await runGit(['config', '--get', `branch.${branch}.remote`])).stdout.trim()
-      : 'origin';
-    const remoteRef = upstream
-      ? (await runGit(['config', '--get', `branch.${branch}.merge`])).stdout.trim()
-      : null;
     const headBefore = (await runGit(['rev-parse', 'HEAD'])).stdout.trim();
 
-    // 3. fetch + rebase；冲突时 abort，保留本地 commit，明确报错
+    // fetch + rebase；冲突时 abort，保留本地 commit，明确报错
     await runGit(['fetch', remote]);
     if (upstream) {
       try {
@@ -121,7 +127,7 @@ export function createSync({ vaultPath, log = () => {}, runGit = makeRunner(vaul
       }
     }
 
-    // 4. push（无 upstream 的分支用 -u 建立跟踪）
+    // push（无 upstream 的分支用 -u 建立跟踪）
     if (upstream) {
       await runGit(['push', remote, `HEAD:${remoteRef}`]);
     } else {

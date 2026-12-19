@@ -1,10 +1,11 @@
+import { preview, verifyPreview, destination, phoneConfig } from './preview.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { TOOL_DIR, PID_FILE, PAUSE_FILE, RESULT_FILE, loadConfig } from './config.js';
-import { saveVault, git, comparableRepository } from './onboarding.js';
+import { saveVault, git } from './onboarding.js';
 import { findDaemon } from './status-lib.js';
 import { renderVbs, startupVbsPath } from './setup-lib.js';
 import { gitErrorMessage } from './git.js';
@@ -27,7 +28,7 @@ async function status() {
   try { result = JSON.parse(readFileSync(RESULT_FILE, 'utf8')); } catch { /* 尚未同步 */ }
   if (result?.vaultPath !== config?.vaultPath) result = null;
   if (config) {
-    try { config.repository = comparableRepository(await git(config.vaultPath, ['remote', 'get-url', 'origin'])).replace(/(\w+:\/\/)[^/@\s]+@/g, '$1***@'); } catch { /* 自定义远端 */ }
+    try { Object.assign(config, await destination(config.vaultPath)); } catch { /* 未关联 */ }
   }
   return { running: (await findDaemon(PID_FILE, { wmiFind: async () => [] })).pids.length > 0,
     paused: existsSync(PAUSE_FILE), config, error, result,
@@ -38,6 +39,8 @@ async function main() {
   let input = {};
   if (process.argv[3]) input = JSON.parse(await readFile(process.argv[3], 'utf8'));
   if (action === 'status') return status();
+  if (action === 'preview') return preview(loadConfig().vaultPath);
+  if (action === 'phone') return phoneConfig(await destination(loadConfig().vaultPath));
   if (action === 'doctor') {
     const state = await status();
     if (!state.config) throw new Error('尚无有效配置，请先运行 npm run setup 或打开 VaultSync.vbs。');
@@ -45,8 +48,7 @@ async function main() {
     const { stdout } = await exec('git', ['--version'], { windowsHide: true });
     await git(state.config.vaultPath, ['config', '--get', 'user.name']);
     await git(state.config.vaultPath, ['config', '--get', 'user.email']);
-    let remote = 'origin';
-    try { remote = (await git(state.config.vaultPath, ['rev-parse', '--abbrev-ref', '@{u}'])).split('/')[0]; } catch { /* 新仓库 */ }
+    const { remote } = await destination(state.config.vaultPath);
     await git(state.config.vaultPath, ['ls-remote', remote]);
     return { ...state, checks: { node, git: stdout.trim(), identity: '通过', repositoryAccess: '通过（读取权限；写入由首次同步验证）' } };
   }
@@ -74,7 +76,13 @@ async function main() {
     return status();
   }
   if (action === 'enable') {
-    loadConfig();
+    const config = loadConfig();
+    const raw = JSON.parse(await readFile(config.file, 'utf8'));
+    await verifyPreview(config.vaultPath, input.key);
+    if (config.pendingPreview) {
+      delete raw.pendingPreview;
+      await writeFile(config.file, JSON.stringify(raw, null, 2) + '\n');
+    }
     const target = startupVbsPath();
     // WSH 根据 BOM 识别 Unicode，支持中文安装路径。
     await writeFile(target, '\ufeff' + renderVbs(path.join(TOOL_DIR, 'start-vaultsync.ps1')), 'utf16le');
@@ -92,7 +100,8 @@ async function main() {
       if (existsSync(PAUSE_FILE)) throw new Error('请先恢复自动同步，再点击立即同步。');
       await writeFile(`${PID_FILE}.sync`, 'sync');
     } else {
-      await exec(process.execPath, [path.join(TOOL_DIR, 'src/index.js'), '--once'], { cwd: TOOL_DIR, timeout: 1200000, windowsHide: true });
+      await verifyPreview(loadConfig().vaultPath, input.key);
+      await exec(process.execPath, [path.join(TOOL_DIR, 'src/index.js'), '--once', '--preview-key', input.key], { cwd: TOOL_DIR, timeout: 1200000, windowsHide: true });
       return status();
     }
     for (let i = 0; i < 600; i++) {

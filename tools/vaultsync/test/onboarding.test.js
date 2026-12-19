@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { preview, verifyPreview, phoneConfig } from '../src/preview.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -67,6 +68,7 @@ test('new local notes initialize against empty remote; remote notes clone into e
   await prepareVault({ vaultPath: local, repository: remote, name: 'Test', email: 'test@example.com' }, deps);
   assert.equal(await git(local, ['remote', 'get-url', 'origin']), remote);
   assert.match(await git(local, ['status', '--porcelain']), /local.md/);
+  assert.deepEqual((await preview(local)).files.map(x => x.file), ['local.md']);
   await git(work, ['config', 'user.name', 'Test']);
   await git(work, ['config', 'user.email', 'test@example.com']);
   await writeFile(path.join(work, 'remote.md'), 'remote');
@@ -77,10 +79,51 @@ test('new local notes initialize against empty remote; remote notes clone into e
   await mkdir(download);
   await prepareVault({ vaultPath: download, repository: remote, mode: 'download', name: 'Test', email: 'test@example.com' }, deps);
   assert.equal(await readFile(path.join(download, 'remote.md'), 'utf8'), 'remote');
+  const clean = await preview(download);
+  assert.deepEqual(clean.files, []);
+  assert.equal(clean.ahead, 0);
   const occupied = path.join(dir, 'occupied');
   await mkdir(occupied);
   await writeFile(path.join(occupied, 'keep.md'), 'keep');
   await assert.rejects(prepareVault({ vaultPath: occupied, repository: remote }, deps), /已有内容/);
   await assert.rejects(prepareVault({ vaultPath: occupied, repository: remote, mode: 'download' }, deps), /空文件夹/);
   assert.equal(await readFile(path.join(occupied, 'keep.md'), 'utf8'), 'keep');
+});
+
+test('preview is read-only, detects changed scope and matches add -A on the local test remote', async t => {
+  const { work } = await sandbox(t);
+  await git(work, ['config', 'user.name', 'Test']);
+  await git(work, ['config', 'user.email', 'test@example.com']);
+  await writeFile(path.join(work, '.gitignore'), 'skip.txt\n');
+  await writeFile(path.join(work, 'skip.txt'), 'ignored');
+  await writeFile(path.join(work, '笔 记.md'), 'first');
+  await git(work, ['add', '笔 记.md']);
+  const index = await git(work, ['ls-files', '--stage']);
+  const before = await preview(work);
+  assert.equal(before.remoteBranch, 'main');
+  assert.deepEqual(before.counts, { notes: 1, images: 0, other: 1 });
+  assert.equal(await git(work, ['ls-files', '--stage']), index);
+  await verifyPreview(work, before.key);
+  await writeFile(path.join(work, '图.png'), 'img');
+  await assert.rejects(verifyPreview(work, before.key), /重新预览/);
+  const snapshot = await preview(work);
+  await git(work, ['add', '-A']);
+  await git(work, ['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'first']);
+  await git(work, ['push', '-u', 'origin', 'HEAD:notes']);
+  const actual = (await git(work, ['ls-tree', '-r', '--name-only', '-z', 'HEAD'])).split('\0').filter(Boolean);
+  assert.deepEqual(snapshot.files.map(x => x.file).sort(), actual.sort());
+  await git(work, ['mv', '图.png', '新 图.png']);
+  await writeFile(path.join(work, '笔 记.md'), 'changed');
+  const changed = await preview(work);
+  assert.equal(changed.remoteBranch, 'notes');
+  assert.equal(changed.ahead, 0);
+  assert.deepEqual(Object.fromEntries(changed.files.map(x => [x.file, x.kind])),
+    { '图.png': '删除', '新 图.png': '新增', '笔 记.md': '修改' });
+});
+
+test('phone config includes only GitHub coordinates and encoded remote branch', () => {
+  const data = phoneConfig({ repository: 'https://github.com/owner/my.notes', remoteBranch: 'notes/中文' });
+  assert.equal(data.code, 'vaultsync:v1:owner/my.notes:notes%2F%E4%B8%AD%E6%96%87');
+  assert.equal(Buffer.from(data.gif, 'base64').subarray(0, 3).toString(), 'GIF');
+  assert.throws(() => phoneConfig({ repository: 'https://user@github.com/a/b', remoteBranch: 'main' }));
 });

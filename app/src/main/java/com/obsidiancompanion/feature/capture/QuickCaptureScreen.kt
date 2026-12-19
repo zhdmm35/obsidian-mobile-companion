@@ -1,7 +1,15 @@
 package com.obsidiancompanion.feature.capture
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.obsidiancompanion.data.capture.CaptureDraftStore.Draft
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,7 +56,6 @@ import com.obsidiancompanion.core.design.AppTypography
 import com.obsidiancompanion.core.ui.AppIconButton
 import com.obsidiancompanion.core.ui.AppHorizontalDivider
 import com.obsidiancompanion.core.ui.PrimaryButton
-import com.obsidiancompanion.core.ui.SecondaryButton
 import com.obsidiancompanion.core.ui.ConfirmationDialog
 import com.obsidiancompanion.data.repository.NoteSaveResult
 import com.obsidiancompanion.feature.files.createWriteErrorMessage
@@ -62,9 +69,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
-
-/** 分享内容预览的最大字符数（超出显示省略号；保存不受此限）。 */
-private const val PREVIEW_MAX_CHARS = 4000
 
 /**
  * 快速收集默认笔记名：取首条非空行，去掉 Markdown 装饰（# > - [ ] * ` 等），
@@ -126,7 +130,20 @@ fun sanitizeCaptureFolder(raw: String): String? {
  * 离线可退出（联网后从首页「草稿中心」接着上传），杀进程后仍在；上传成功才清草稿。
  */
 class QuickCaptureViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel() {
-    private val draftId: String? = savedStateHandle["draftId"]
+    private val draftId: String? = savedStateHandle["localId"] ?: savedStateHandle["draftId"]
+    private var stored: Draft? = null
+    private val writes = Mutex()
+    private var ready by mutableStateOf(false)
+    var saved by mutableStateOf(false)
+        private set
+    var inbox by mutableStateOf(false)
+        private set
+    val fresh = draftId == null
+    val canEdit get() = ready && !loading && !inFlight
+    val title get() = nameField.text.ifBlank { defaultCaptureTitle(sharedText) }
+    val uploadPath get() = if (inbox) inboxPath else sanitizeNoteName(title)?.let { file ->
+        sanitizeCaptureFolder(folderField.text)?.let { if (it.isEmpty()) file else "$it/$file" }
+    }
     var sharedText by mutableStateOf("")
         private set
     var nameField by mutableStateOf(TextFieldValue(""))
@@ -150,12 +167,16 @@ class QuickCaptureViewModel(private val savedStateHandle: SavedStateHandle) : Vi
     private var pendingWrite: Job? = null
     private val loadJob = viewModelScope.launch {
         try {
-            draftId?.let { AppGraph.captureDraft.find(it) }?.let { draft ->
-                sharedText = draft.text
-                nameField = TextFieldValue(draft.name, TextRange(draft.name.length))
-                folderField = TextFieldValue(draft.folder)
-            }
-            targetRepo = AppGraph.settings.flow.first().repoId
+            val settings = AppGraph.settings.flow.first()
+            val draft = draftId?.let { checkNotNull(AppGraph.captureDraft.find(it)) }
+            stored = draft
+            sharedText = draft?.text.orEmpty()
+            nameField = TextFieldValue(draft?.name.orEmpty())
+            folderField = TextFieldValue(draft?.folder ?: settings.captureFolder)
+            targetRepo = draft?.repoId ?: settings.repoId
+            inbox = draft?.inbox ?: (fresh && settings.captureInbox)
+            saved = draft != null
+            ready = true
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { saveError = "草稿读取失败，请返回后重试" }
         finally { loading = false }
@@ -179,51 +200,64 @@ class QuickCaptureViewModel(private val savedStateHandle: SavedStateHandle) : Vi
         if (it.isEmpty()) "Inbox.md" else "$it/Inbox.md"
     }
 
-    private suspend fun updateDraft(id: String, name: String, folder: String) {
-        if (AppGraph.captureDraft.update(id, name, folder)) {
-            val normalized = sanitizeCaptureFolder(folder) ?: return
-            targetRepo?.let { AppGraph.settings.setCaptureFolder(it, normalized) }
-        }
+    fun onBodyChange(value: String) {
+        if (!ready || inFlight || sharedText == value) return
+        sharedText = value
+        persistDraft()
     }
 
-    private fun persistDraft() {
-        val id = draftId ?: return
-        val name = nameField.text
+    fun chooseInbox(value: Boolean) {
+        if (!ready || inFlight) return
+        inbox = value
+        persistDraft()
+    }
+
+    private suspend fun writeLatest() = writes.withLock {
+        if (!ready || (stored == null && sharedText.isBlank())) return@withLock
+        val previous = stored
         val folder = folderField.text
-        pendingWrite?.cancel()
-        // 合并快速输入；进程 scope 保证页面被导航销毁时已排队的写入仍可完成。
-        pendingWrite = AppGraph.appScope.launch {
-            delay(250)
-            try { updateDraft(id, name, folder) }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                withContext(Dispatchers.Main) { saveError = "改名或目录暂存失败，请重试" }
+        val next = (previous ?: Draft("", "", "")).copy(
+            text = sharedText, name = nameField.text, folder = folder, repoId = targetRepo, inbox = inbox,
+        )
+        // 已进入 Room 的写入必须完成并更新版本，后来的编辑才能基于正确的快照继续。
+        withContext(NonCancellable) {
+            stored = AppGraph.captureDraft.save(previous, next)
+            savedStateHandle["localId"] = stored?.id
+            saved = next.text == sharedText && next.name == nameField.text &&
+                next.folder == folderField.text && next.inbox == inbox
+            targetRepo?.let { id ->
+                if (previous?.folder != folder) sanitizeCaptureFolder(folder)?.let { AppGraph.settings.setCaptureFolder(id, it) }
+                if (previous?.inbox != next.inbox && (fresh || previous?.inbox != null || next.inbox == true)) {
+                    AppGraph.settings.setCaptureInbox(id, next.inbox == true)
+                }
             }
         }
     }
 
-    private suspend fun flushDraft() {
+    private fun persistDraft(immediate: Boolean = false) {
+        if (!ready) return
+        saved = false
+        saveError = null
+        offlineNotice = null
+        pendingWrite?.cancel()
+        pendingWrite = AppGraph.appScope.launch(Dispatchers.Main) {
+            if (!immediate) delay(250)
+            try { writeLatest() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { saveError = "暂存失败，请重试或复制正文" }
+        }
+    }
+
+    private suspend fun flushDraft(forUpload: Boolean = false) {
         loadJob.join()
         pendingWrite?.cancelAndJoin()
-        val id = draftId ?: return
-        updateDraft(id, nameField.text, folderField.text)
+        // 未编辑时返回不写数据库，也不把旧版无归属草稿绑定到偶然打开的仓库。
+        // 上传前仍需核对完整快照，避免发送已删除或已由另一窗口更新的内容。
+        if (forUpload || !saved) writeLatest()
     }
 
     fun onBackground() {
-        if (!loading && !inFlight) {
-            val previous = pendingWrite
-            previous?.cancel()
-            val name = nameField.text
-            val folder = folderField.text
-            pendingWrite = AppGraph.appScope.launch {
-                try {
-                    previous?.join()
-                    draftId?.let { updateDraft(it, name, folder) }
-                }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { withContext(Dispatchers.Main) { saveError = "草稿暂存失败，请重试" } }
-            }
-        }
+        if (!loading && !inFlight && !saved) persistDraft(immediate = true)
     }
 
     fun leave(onLeave: () -> Unit) {
@@ -241,8 +275,8 @@ class QuickCaptureViewModel(private val savedStateHandle: SavedStateHandle) : Vi
         if (inFlight || loading) return
         offlineNotice = null
         saveError = null
-        if (sharedText.isBlank()) { saveError = "分享内容已失效，请返回草稿中心"; return }
-        val fileName = if (appendToInbox) "Inbox.md" else sanitizeNoteName(nameField.text)
+        if (!ready || sharedText.isBlank()) { saveError = "请先输入正文"; return }
+        val fileName = if (appendToInbox) "Inbox.md" else sanitizeNoteName(title)
         if (fileName == null) { saveError = "名字不可用：不能为空，不含 / \\ :，也不以 . 开头"; return }
         val folder = sanitizeCaptureFolder(folderField.text)
         if (folder == null) { saveError = "文件夹路径不可用：用 / 分层，段名不以 . 开头"; return }
@@ -252,19 +286,19 @@ class QuickCaptureViewModel(private val savedStateHandle: SavedStateHandle) : Vi
         inFlight = true
         viewModelScope.launch {
             try {
-                flushDraft()
-                val uploadedDraft = draftId?.let { AppGraph.captureDraft.find(it) }
+                flushDraft(forUpload = true)
+                val uploadedDraft = stored
                 if (uploadedDraft == null) { saveError = "这条草稿已被删除，请返回草稿中心"; return@launch }
                 if (!AppGraph.network.isOnline) {
-                    offlineNotice = "当前离线 —— 内容已保存本机，联网后再点保存即可上传"
+                    offlineNotice = "当前离线，内容已保存在本机，联网后可手动上传"
                     return@launch
                 }
                 if (AppGraph.settings.flow.first().repoId != repoId) {
-                    saveError = "仓库已切换，请返回后重新打开草稿，核对保存位置"
+                    saveError = "请先切回 $repoId，再上传这条草稿"
                     return@launch
                 }
                 val result = if (appendToInbox) {
-                    AppGraph.noteRepository.appendCapture(path, uploadedDraft.id, uploadedDraft.text, repoId)
+                    AppGraph.noteRepository.appendCapture(path, uploadedDraft.appendId ?: uploadedDraft.id, uploadedDraft.text, repoId)
                 } else AppGraph.noteRepository.createNote(path, uploadedDraft.text, expectedRepoId = repoId)
                 when (val r = result) {
                     is NoteSaveResult.Saved -> {
@@ -279,6 +313,7 @@ class QuickCaptureViewModel(private val savedStateHandle: SavedStateHandle) : Vi
                             return@launch
                         }
                         AppGraph.appScope.launch { AppGraph.indexRepository.refreshTree(force = true) }
+                        ready = false
                         onSaved(path)
                     }
                     is NoteSaveResult.Conflict -> saveError = if (appendToInbox) {
@@ -347,7 +382,10 @@ fun QuickCaptureScreen(
                     if (viewModel.inFlight) onShowSnackbar("正在保存，请稍候") else viewModel.leave(onLeave)
                 },
             )
-            Text("收集内容", style = AppTypography.appBarTitle)
+            Text("随手记", style = AppTypography.appBarTitle, modifier = Modifier.weight(1f))
+            androidx.compose.material3.TextButton(onClick = { viewModel.leave(onLeave) }, enabled = !viewModel.inFlight) {
+                Text("完成")
+            }
         }
 
         Column(
@@ -358,74 +396,62 @@ fun QuickCaptureScreen(
                 .padding(bottom = AppSpacing.screenBottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = AppSpacing.sm)
-                    .clip(AppShapes.large)
-                    .background(AppColors.calloutNoteBg)
-                    .border(1.dp, AppColors.calloutNoteBorder, AppShapes.large)
-                    .padding(AppSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
-                    Icon(AppIcons.Share, contentDescription = null, tint = AppColors.calloutNoteTitle, modifier = Modifier.size(18.dp))
-                    Text(
-                        when {
-                            viewModel.loading -> "正在读取草稿…"
-                            viewModel.sharedText.isEmpty() -> "尚未读取到内容"
-                            else -> "内容已暂存本机"
-                        },
-                        style = AppTypography.bodyMedium,
-                        color = AppColors.calloutNoteTitle,
-                    )
-                }
-                Text("可以先返回，稍后从草稿中心继续整理。", style = AppTypography.caption, color = AppColors.textSecondary)
+            val focus = remember { FocusRequester() }
+            BasicTextField(
+                value = viewModel.sharedText,
+                onValueChange = viewModel::onBodyChange,
+                readOnly = !viewModel.canEdit,
+                textStyle = AppTypography.bodyBase.copy(color = AppColors.textPrimary),
+                cursorBrush = SolidColor(AppColors.accent),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 320.dp)
+                    .background(AppColors.surface, AppShapes.medium)
+                    .border(1.dp, AppColors.borderStrong, AppShapes.medium).padding(14.dp).focusRequester(focus),
+                decorationBox = { inner ->
+                    Box {
+                        if (viewModel.sharedText.isEmpty()) Text("记点什么…", color = AppColors.textTertiary)
+                        inner()
+                    }
+                },
+            )
+            LaunchedEffect(viewModel.loading) {
+                if (!viewModel.loading && viewModel.fresh) focus.requestFocus()
             }
-            // 分享内容预览（只读）
-            Text("内容预览", style = AppTypography.sectionTitle, modifier = Modifier.padding(top = AppSpacing.sm))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 96.dp, max = 200.dp)
-                    .clip(AppShapes.medium)
-                    .background(AppColors.surface)
-                    .border(1.dp, AppColors.borderStrong, AppShapes.medium)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-            ) {
-                // 预览只取前若干字（大段分享不必整篇排版）；保存仍用完整 sharedText
-                Text(
-                    viewModel.sharedText.take(PREVIEW_MAX_CHARS)
-                        + if (viewModel.sharedText.length > PREVIEW_MAX_CHARS) "\n…" else "",
-                    style = AppTypography.bodySmall,
-                    color = AppColors.textSecondary,
-                )
-            }
-            if (viewModel.sharedText.length > PREVIEW_MAX_CHARS) {
-                Text("预览仅显示部分内容，保存时会保留全文。", style = AppTypography.caption, color = AppColors.textTertiary)
-            }
-
+            Text(when {
+                viewModel.loading -> "正在读取草稿…"
+                viewModel.saved -> "已保存到本机 · 可从草稿中心继续"
+                viewModel.sharedText.isBlank() -> "输入正文后自动暂存"
+                viewModel.saveError != null -> "请确认草稿已保存再离开"
+                else -> "正在暂存…"
+            }, style = AppTypography.caption, color = AppColors.textSecondary)
             Text("保存位置", style = AppTypography.sectionTitle, modifier = Modifier.padding(top = AppSpacing.sm))
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                 Icon(AppIcons.Folder, contentDescription = null, tint = AppColors.textTertiary, modifier = Modifier.padding(top = 2.dp).size(16.dp))
                 Text(viewModel.targetRepo ?: "正在读取仓库配置…", style = AppTypography.caption, color = AppColors.textTertiary, modifier = Modifier.weight(1f))
             }
 
-            Text("笔记名", style = AppTypography.caption, color = AppColors.textTertiary)
-            CaptureInput(
-                value = viewModel.nameField,
-                onValueChange = viewModel::onNameChange,
-                placeholder = "给这条收集起个名字",
-                enabled = !viewModel.inFlight && !viewModel.loading,
-            )
-
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(viewModel.inbox, enabled = !viewModel.inFlight, onValueChange = viewModel::chooseInbox),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.Switch(checked = viewModel.inbox, onCheckedChange = null)
+                Text("  使用收集箱", style = AppTypography.bodySmall)
+            }
+            if (!viewModel.inbox) {
+                Text("笔记名（可选）", style = AppTypography.caption, color = AppColors.textTertiary)
+                CaptureInput(
+                    value = viewModel.nameField,
+                    onValueChange = viewModel::onNameChange,
+                    placeholder = viewModel.title,
+                    enabled = viewModel.canEdit,
+                )
+            }
             Text("文件夹", style = AppTypography.caption, color = AppColors.textTertiary)
             CaptureInput(
                 value = viewModel.folderField,
                 onValueChange = viewModel::onFolderChange,
                 placeholder = "如 Inbox 或 收集/网页",
-                enabled = !viewModel.inFlight && !viewModel.loading,
+                enabled = viewModel.canEdit,
             )
             Text("留空保存在根目录；下次分享会沿用此目录。新笔记名自动补 .md。", style = AppTypography.caption, color = AppColors.textTertiary)
 
@@ -444,24 +470,23 @@ fun QuickCaptureScreen(
                 .padding(horizontal = AppSpacing.screenPaddingHorizontal, vertical = AppSpacing.md),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.xs),
         ) {
+            viewModel.uploadPath?.let {
+                Text("目标 · ${viewModel.targetRepo ?: "未连接"}/$it", style = AppTypography.caption,
+                    maxLines = 2, color = AppColors.textSecondary)
+            }
             PrimaryButton(
-                text = if (viewModel.inFlight) "保存中…" else "新建笔记并保存",
+                text = if (viewModel.inFlight) "保存中…" else if (viewModel.inbox) "追加到 Inbox.md" else "新建并上传",
                 onClick = {
-                    viewModel.save { fileName ->
-                        onShowSnackbar("已保存到 $fileName")
+                    if (viewModel.inbox) showAppendConfirmation = true
+                    else viewModel.save { path ->
+                        onShowSnackbar("已上传到 $path")
                         onLeave()
                     }
                 },
-                enabled = !viewModel.inFlight && !viewModel.loading,
+                enabled = viewModel.canEdit && viewModel.sharedText.isNotBlank(),
                 block = true,
             )
-            SecondaryButton(
-                text = "追加到 Inbox.md",
-                onClick = { showAppendConfirmation = true },
-                enabled = !viewModel.inFlight && !viewModel.loading && viewModel.inboxPath != null,
-                block = true,
-            )
-            Text("点击保存才会上传；返回会保留本机草稿。", style = AppTypography.caption, color = AppColors.textTertiary)
+            Text("「完成」只保存在本机。点击上方按钮才会上传。", style = AppTypography.caption, color = AppColors.textTertiary)
         }
     }
 }

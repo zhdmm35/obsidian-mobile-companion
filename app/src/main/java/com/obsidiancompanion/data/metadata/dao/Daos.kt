@@ -176,6 +176,9 @@ interface CaptureDraftDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun importLegacy(drafts: List<CaptureDraftEntity>)
 
+    @androidx.room.Update
+    suspend fun replace(draft: CaptureDraftEntity): Int
+
     @Query("UPDATE capture_drafts SET updatedAt = CASE WHEN name = :name AND folder = :folder THEN updatedAt ELSE :updatedAt END, name = :name, folder = :folder WHERE id = :id")
     suspend fun update(id: String, name: String, folder: String, updatedAt: Long): Int
 

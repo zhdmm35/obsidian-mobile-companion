@@ -46,6 +46,17 @@ class ContentCache(baseDir: File) {
         }
     }
 
+    /** 一次切换到 IO，按 SHA 记录实际存在的缓存（含零字节文件）。 */
+    suspend fun lengths(shas: Set<String>): Map<String, Long> = withContext(Dispatchers.IO) {
+        buildMap {
+            for (sha in shas) {
+                currentCoroutineContext().ensureActive()
+                val file = fileFor(sha)
+                if (file.isFile) put(sha, file.length())
+            }
+        }
+    }
+
     suspend fun exists(sha: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock { fileFor(sha).isFile }
     }

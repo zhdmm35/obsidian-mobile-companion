@@ -15,7 +15,8 @@ test('automatic triggers merge behind an active sync while manual requests keep 
       return { stdout: 'main' };
     }
     if (args[0] === 'config') return { stdout: args[2].endsWith('.remote') ? 'origin' : 'refs/heads/main' };
-    return { stdout: args[0] === 'rev-parse' ? (args.includes('@{u}') ? 'origin/main' : 'head') : '' };
+    if (args[0] === 'for-each-ref') return { stdout: 'refs/remotes/origin/main' };
+    return { stdout: args[0] === 'rev-parse' ? 'head' : '' };
   };
   const { syncOnce, idle } = createSync({ vaultPath: '.', runGit });
   const first = syncOnce('startup');
@@ -37,7 +38,8 @@ test('a failed automatic sync releases scheduling state for a later retry', asyn
     if (args[0] === 'symbolic-ref') return { stdout: 'main' };
     if (args[0] === 'config') return { stdout: args[2].endsWith('.remote') ? 'origin' : 'refs/heads/main' };
     if (args[0] === 'fetch' && failed) throw new Error('network');
-    return { stdout: args[0] === 'rev-parse' ? (args.includes('@{u}') ? 'origin/main' : 'head') : '' };
+    if (args[0] === 'for-each-ref') return { stdout: 'refs/remotes/origin/main' };
+    return { stdout: args[0] === 'rev-parse' ? 'head' : '' };
   };
   const { syncOnce } = createSync({ vaultPath: '.', runGit });
   await assert.rejects(syncOnce('watcher'), /network/);

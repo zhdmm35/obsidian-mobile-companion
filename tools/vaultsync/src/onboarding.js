@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { readdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { makeRunner, trackingTarget } from './git.js';
 import { renderConfig, validateVault } from './setup-lib.js';
 
 const exec = promisify(execFile);
@@ -52,9 +53,7 @@ export async function prepareVault({ vaultPath, repository, mode = 'existing', n
   let branch;
   try { branch = await git(vaultPath, ['symbolic-ref', '--short', 'HEAD']); }
   catch { throw new Error('当前仓库未处于普通分支，请先完成正在进行的 Git 操作。'); }
-  let remote = 'origin';
-  let upstream;
-  try { upstream = await git(vaultPath, ['rev-parse', '--abbrev-ref', '@{u}']); remote = upstream.split('/')[0]; } catch { /* 新仓库 */ }
+  const { remote, upstream } = await trackingTarget(makeRunner(vaultPath), branch);
   const url = await git(vaultPath, ['remote', 'get-url', remote]);
   if (repository?.trim() && comparableRepository(parseUrl(comparableRepository(repository))) !== comparableRepository(url)) {
     throw new Error('该笔记目录已关联另一个仓库。请核对地址，工具不会自动更换已有远端。');
@@ -66,6 +65,8 @@ export async function prepareVault({ vaultPath, repository, mode = 'existing', n
 
 export async function saveVault(configFile, input) {
   const summary = await prepareVault(input);
-  await writeFile(configFile, renderConfig(input.vaultPath));
+  // 已有登录自启可能读取新目录，预览取消或失败时不能自动同步。
+  const config = JSON.parse(renderConfig(input.vaultPath));
+  await writeFile(configFile, JSON.stringify({ ...config, pendingPreview: true }, null, 2) + '\n');
   return summary;
 }

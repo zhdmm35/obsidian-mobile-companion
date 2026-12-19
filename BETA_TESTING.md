@@ -63,3 +63,11 @@ Inbox 源文件会保留形如 `<!-- inkstone-capture:… -->` 的隐藏注释�
 Use the [beta feedback issue form](.github/ISSUE_TEMPLATE/beta_feedback.yml). Include device model, Android version, app version, test scenario, expected result, actual result, and sanitized logs. Do not include tokens, private repository URLs, or private note content.
 
 The maintainer records download counts from GitHub Releases and counts only real testers, real issues, and verified fixes. No synthetic adoption numbers or fabricated feedback are used.
+
+
+## 源码版新增回归项
+
+- 飞行模式下点「随手记」，不填标题输入中文，看到已保存后结束进程。重启后从草稿中心继续，核对正文、目录和目标仓库。再从子目录按会议模板离线新建，联网后确认未自动上传。
+- 电脑先建同名笔记，再在手机上传，确认原文未变。切换仓库后重开草稿应阻止误传。收集箱追加响应丢失后重试同一份内容，应只有一份记录。
+- 用临时仓库检查首次预览、取消、编辑忽略规则、重新检查。预览后增加文件，确认时应阻止启用。确认通过后检查实际提交路径。
+- 核对手机配置扫码与粘贴结果。覆盖无扫码应用、损坏二维码、非默认分支和取消导入，检查原有仓库没有改变。不要分享含仓库名或令牌的截图。

@@ -11,6 +11,10 @@ import com.obsidiancompanion.model.markdown.MdInline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -48,28 +52,56 @@ class OfflineFolderManager(
     private fun members(folder: String, tree: List<RepoEntryEntity>): List<RepoEntryEntity> =
         offlineFolderMembers(folder, tree)
 
-    /** 引用图片可能存放在文件夹外；只收集 Reader 实际能解析的 Vault 图片。 */
-    private suspend fun targets(folder: String, tree: List<RepoEntryEntity>): List<RepoEntryEntity> {
-        val selected = members(folder, tree).associateByTo(linkedMapOf()) { it.path }
-        for (note in selected.values.toList().filter { it.kind == EntryKind.MARKDOWN }) {
-            val bytes = cache.get(note.blobSha) ?: continue
-            val doc = MarkdownParser.parse(String(bytes, Charsets.UTF_8))
-            for (target in imageTargets(doc)) {
-                val found = resolver.resolveImage(tree, target, note.path)
-                if (found is ImageResolution.Found) {
-                    tree.firstOrNull { it.path == found.path }?.let { selected[it.path] = it }
-                }
-            }
+    // 仅复用不可变正文里的原始链接。同一正文换目录后，图片路径仍需重新解析。
+    private val references = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Set<String>>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<String>>) = size > 10_000
         }
-        return selected.values.toList()
+    )
+
+    private suspend fun links(sha: String): Set<String> {
+        references[sha]?.let { return it }
+        val bytes = cache.get(sha) ?: return emptySet()
+        return imageTargets(MarkdownParser.parse(bytes.toString(Charsets.UTF_8))).also { references[sha] = it }
     }
 
-    suspend fun state(repoId: String, folder: String, tree: List<RepoEntryEntity>): FolderState {
-        val entries = targets(folder, tree)
-        val cached = entries.count { cache.exists(it.blobSha) }
-        val bytes = entries.map { it.blobSha }.distinct().sumOf { cache.length(it) }
-        return FolderState(cached, entries.size, bytes, _progress.value[key(repoId, folder)], key(repoId, folder) in failures)
+    private suspend fun expand(
+        members: List<RepoEntryEntity>, images: Map<String, RepoEntryEntity>, cached: Map<String, Long>,
+    ): Collection<RepoEntryEntity> {
+        val selected = members.associateByTo(linkedMapOf()) { it.path }
+        for (note in members) {
+            currentCoroutineContext().ensureActive()
+            if (note.kind != EntryKind.MARKDOWN || note.blobSha !in cached) continue
+            for (target in links(note.blobSha)) {
+                val found = resolver.resolveImageCandidates(images.values, target, note.path)
+                if (found is ImageResolution.Found) selected[found.path] = images.getValue(found.path)
+            }
+        }
+        return selected.values
     }
+
+    private suspend fun targets(folder: String, tree: List<RepoEntryEntity>) = withContext(Dispatchers.Default) {
+        val entries = members(folder, tree)
+        val images = tree.filter { it.kind == EntryKind.IMAGE }.associateBy { it.path }
+        expand(entries, images, cache.lengths(entries.mapTo(hashSetOf()) { it.blobSha })).toList()
+    }
+
+    suspend fun states(repoId: String, parent: String, folders: List<String>, tree: List<RepoEntryEntity>) =
+        withContext(Dispatchers.Default) {
+            if (folders.isEmpty()) return@withContext emptyMap<String, FolderState>()
+            val grouped = groupFolderMembers(parent, tree)
+            val images = tree.filter { it.kind == EntryKind.IMAGE }.associateBy { it.path }
+            val shas = grouped.values.flatMapTo(hashSetOf()) { entries -> entries.map { it.blobSha } }
+            images.values.mapTo(shas) { it.blobSha }
+            val lengths = cache.lengths(shas)
+            folders.associateWith { folder ->
+                val entries = expand(grouped[folder].orEmpty(), images, lengths)
+                val cached = entries.count { it.blobSha in lengths }
+                val bytes = entries.map { it.blobSha }.distinct().sumOf { lengths[it] ?: 0L }
+                val id = key(repoId, folder)
+                FolderState(cached, entries.size, bytes, _progress.value[id], id in failures)
+            }
+        }
 
     fun download(repoId: String, folder: String) {
         val id = key(repoId, folder)
@@ -117,7 +149,7 @@ class OfflineFolderManager(
     }
 
     /** SHA 可能被其他目录共用；草稿的基准版本也必须保留。 */
-    suspend fun clearFolder(repoId: String, folder: String): Int {
+    suspend fun clearFolder(repoId: String, folder: String): Int = withContext(Dispatchers.Default) {
         val id = key(repoId, folder)
         jobs[id]?.cancel()
         jobs[id]?.join()
@@ -125,8 +157,8 @@ class OfflineFolderManager(
         val selected = targets(folder, tree).map { it.path }.toSet()
         val referencedElsewhere = mutableSetOf<String>()
         for (note in tree.filter { it.kind == EntryKind.MARKDOWN && it.path !in selected }) {
-            val bytes = cache.get(note.blobSha) ?: continue
-            for (target in imageTargets(MarkdownParser.parse(String(bytes, Charsets.UTF_8)))) {
+            if (!cache.exists(note.blobSha)) continue
+            for (target in links(note.blobSha)) {
                 val found = resolver.resolveImage(tree, target, note.path)
                 if (found is ImageResolution.Found) referencedElsewhere += found.blobSha
             }
@@ -138,11 +170,23 @@ class OfflineFolderManager(
         val shas = tree.filter { it.path in selected }.map { it.blobSha }.toSet() - protected
         shas.forEach { cache.delete(it) }
         failures.remove(id)
-        return shas.size
+        shas.size
     }
 
     suspend fun draftCount(repoId: String, folder: String): Int =
         db.pendingEditDao().getAll(repoId).count { it.path.startsWith("$folder/") }
+}
+
+internal fun groupFolderMembers(parent: String, tree: List<RepoEntryEntity>): Map<String, List<RepoEntryEntity>> {
+    val prefix = if (parent.isEmpty()) "" else "$parent/"
+    val groups = mutableMapOf<String, MutableList<RepoEntryEntity>>()
+    for (entry in tree) {
+        if (entry.kind != EntryKind.MARKDOWN && entry.kind != EntryKind.IMAGE) continue
+        if (!entry.path.startsWith(prefix)) continue
+        val slash = entry.path.indexOf('/', prefix.length)
+        if (slash >= 0) groups.getOrPut(entry.path.substring(0, slash)) { mutableListOf() }.add(entry)
+    }
+    return groups
 }
 
 internal fun offlineFolderMembers(folder: String, tree: List<RepoEntryEntity>): List<RepoEntryEntity> =

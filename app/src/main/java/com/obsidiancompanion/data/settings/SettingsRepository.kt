@@ -20,6 +20,7 @@ data class AppSettings(
     val canWrite: Boolean? = null,
     /** 当前仓库最近使用的收集目录；仅给新分享预填，不修改已有草稿。 */
     val captureFolder: String = "",
+    val captureInbox: Boolean = false,
     val dailyNoteFolder: String = "",
     val dailyNoteTemplate: String = "daily",
     val readingAppearance: ReadingAppearance = ReadingAppearance(),
@@ -44,6 +45,7 @@ class SettingsRepository(private val context: Context) {
             isOnboarded = p[ONBOARDED] ?: false,
             autoRefresh = p[AUTO_REFRESH] ?: true,
             canWrite = p[CAN_WRITE],
+            captureInbox = repoId?.let { p[booleanPreferencesKey("capture_inbox:$it")] } ?: false,
             captureFolder = repoId?.let { p[captureFolderKey(it)] } ?: "",
             dailyNoteFolder = repoId?.let { p[dailyFolderKey(it)] } ?: "",
             dailyNoteTemplate = repoId?.let { p[dailyTemplateKey(it)] } ?: "daily",
@@ -74,6 +76,10 @@ class SettingsRepository(private val context: Context) {
             it[READER_FONT_SIZE] = next.fontSize
             it[READER_LINE_SPACING] = next.lineSpacing
         }
+    }
+
+    suspend fun setCaptureInbox(repoId: String, inbox: Boolean) {
+        context.settingsDataStore.edit { it[booleanPreferencesKey("capture_inbox:$repoId")] = inbox }
     }
 
     suspend fun setCaptureFolder(repoId: String, folder: String) {

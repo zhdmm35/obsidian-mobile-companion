@@ -39,8 +39,8 @@ class MainActivity : ComponentActivity() {
             val app = applicationContext
             AppGraph.appScope.launch {
                 try {
-                    val folder = AppGraph.settings.flow.first().captureFolder
-                    val draft = AppGraph.captureDraft.create(text, com.obsidiancompanion.feature.capture.defaultCaptureTitle(text), folder)
+                    val settings = AppGraph.settings.flow.first()
+                    val draft = AppGraph.captureDraft.create(text, com.obsidiancompanion.feature.capture.defaultCaptureTitle(text), settings.captureFolder, settings.repoId)
                     AppGraph.pendingCaptureId.value = draft.id // 落盘成功后才打开收集页。
                 } catch (e: CancellationException) {
                     throw e

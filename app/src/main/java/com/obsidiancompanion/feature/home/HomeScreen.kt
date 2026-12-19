@@ -55,6 +55,7 @@ import com.obsidiancompanion.feature.sync.SyncStatusChip
  */
 @Composable
 fun HomeScreen(
+    onCapture: () -> Unit,
     onOpenNote: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenFiles: () -> Unit,
@@ -132,20 +133,24 @@ fun HomeScreen(
         }
 
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = AppSpacing.screenPaddingHorizontal, vertical = AppSpacing.sm)
-                .clip(AppShapes.medium).background(AppColors.surface)
-                .border(1.dp, AppColors.borderStrong, AppShapes.medium)
-                .clickable(role = Role.Button) { dailyViewModel.prepare(); showDailyNote = true }
-                .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth().padding(horizontal = AppSpacing.screenPaddingHorizontal, vertical = AppSpacing.sm),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(AppIcons.FileText, contentDescription = null, tint = AppColors.accent, modifier = Modifier.size(18.dp))
-            Column(Modifier.weight(1f)) {
-                Text("今日笔记", style = AppTypography.rowTitleSmall)
-                Text("打开今天的记录，或按模板新建", style = AppTypography.caption, color = AppColors.textTertiary)
+            val openDaily: () -> Unit = { dailyViewModel.prepare(); showDailyNote = true }
+            listOf(Triple("随手记", AppIcons.Add, onCapture), Triple("今日笔记", AppIcons.FileText, openDaily))
+                .forEach { (label, icon, action) ->
+                Row(
+                    Modifier.weight(1f).clip(AppShapes.medium).background(AppColors.surface)
+                        .border(1.dp, AppColors.borderStrong, AppShapes.medium)
+                        .clickable(role = Role.Button, onClick = action)
+                        .heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    Icon(icon, contentDescription = null, tint = AppColors.accent, modifier = Modifier.size(18.dp))
+                    Text(label, style = AppTypography.rowTitleSmall)
+                }
             }
-            Icon(AppIcons.ChevronRight, contentDescription = null, tint = AppColors.textMeta, modifier = Modifier.size(16.dp))
         }
 
         if (lastRead != null) {

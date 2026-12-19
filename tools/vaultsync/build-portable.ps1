@@ -8,7 +8,7 @@ if (!$Light) {
     $gitRoot = Split-Path (Split-Path $gitExe)
     if (!(Test-Path "$gitRoot/cmd/git.exe") -or !(Test-Path "$gitRoot/mingw64")) { throw 'Packaging requires a complete Git for Windows installation.' }
 }
-if (!(Test-Path 'node_modules/chokidar')) { throw 'Run npm ci before packaging.' }
+if (!(Test-Path 'node_modules/chokidar') -or !(Test-Path 'node_modules/qrcode-generator')) { throw 'Run npm ci before packaging.' }
 $edition = if ($Light) { 'light-' } else { '' }
 $destination = Join-Path $PSScriptRoot ('dist/VaultSync-' + $edition + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $destination -Force | Out-Null

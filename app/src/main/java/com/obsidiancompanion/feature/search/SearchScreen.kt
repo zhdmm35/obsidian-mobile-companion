@@ -147,8 +147,9 @@ class SearchViewModel : ViewModel() {
     }
 
     fun onQueryChange(value: TextFieldValue) {
+        val changed = query != value.text
         queryField = value
-        onQueryChanged()
+        if (changed) onQueryChanged()
     }
 
     val isIdle: Boolean get() = query.isBlank()
@@ -209,7 +210,9 @@ class SearchViewModel : ViewModel() {
             try {
                 delay(CONTENT_SEARCH_DEBOUNCE_MS)
                 contentResults = withContext(Dispatchers.Default) {
-                    searchCachedContents(entries, q) { entry ->
+                    searchCachedContents(entries, q, onBatch = { batch ->
+                        withContext(Dispatchers.Main) { contentResults = batch }
+                    }) { entry ->
                         AppGraph.contentCache.get(entry.blobSha)?.toString(Charsets.UTF_8)
                     }
                 }
@@ -241,7 +244,6 @@ fun SearchScreen(
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
-        viewModel.refreshCoverage()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshCoverage()
         }

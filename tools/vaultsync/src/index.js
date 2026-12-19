@@ -17,6 +17,12 @@ async function main() {
   const cfgIdx = process.argv.indexOf('--config');
   const configPath = cfgIdx >= 0 ? process.argv[cfgIdx + 1] : undefined;
   const cfg = loadConfig(configPath);
+  if (cfg.pendingPreview) {
+    const keyIndex = process.argv.indexOf('--preview-key');
+    if (!once || keyIndex < 0) throw new Error('配置尚未确认，请打开 VaultSync 预览并确认同步范围。');
+    const { verifyPreview } = await import('./preview.js');
+    await verifyPreview(cfg.vaultPath, process.argv[keyIndex + 1]);
+  }
 
   // 单实例：pid 文件里的进程还活着就直接退出，避免双击 vbs / 重复自启产生第二个 daemon
   // 互相抢 git 锁；单次同步也遵守单实例限制。

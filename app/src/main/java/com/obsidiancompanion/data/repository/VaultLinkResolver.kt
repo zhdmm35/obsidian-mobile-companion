@@ -115,8 +115,11 @@ class VaultLinkResolver(
 
     /** 快照版图片解析（同 resolveNote 的批量考量）。 */
     fun resolveImage(entries: List<RepoEntryEntity>, rawTarget: String, currentPath: String?): ImageResolution {
+        return resolveImageCandidates(entries.filter { it.kind == EntryKind.IMAGE }, rawTarget, currentPath)
+    }
+
+    internal fun resolveImageCandidates(images: Collection<RepoEntryEntity>, rawTarget: String, currentPath: String?): ImageResolution {
         val target = normalize(rawTarget)
-        val images = entries.filter { it.kind == EntryKind.IMAGE }
         val currentDir = currentPath?.substringBeforeLast('/', missingDelimiterValue = "")
 
         if (target.contains('/')) {
@@ -137,7 +140,7 @@ class VaultLinkResolver(
         }
     }
 
-    private fun matchImagePath(images: List<RepoEntryEntity>, target: String, currentDir: String?): RepoEntryEntity? {
+    private fun matchImagePath(images: Collection<RepoEntryEntity>, target: String, currentDir: String?): RepoEntryEntity? {
         val candidates = buildList {
             add(target)
             if (currentDir != null && currentDir.isNotEmpty()) {

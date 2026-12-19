@@ -23,6 +23,8 @@ import com.obsidiancompanion.data.settings.AppSettings
 import com.obsidiancompanion.feature.capture.QuickCaptureScreen
 import com.obsidiancompanion.feature.capture.QuickCaptureViewModel
 import com.obsidiancompanion.feature.capture.defaultCaptureTitle
+import com.obsidiancompanion.feature.files.FilesViewModel
+import com.obsidiancompanion.feature.files.NoteTemplate
 import com.obsidiancompanion.feature.editor.EditorScreen
 import com.obsidiancompanion.feature.editor.EditorViewModel
 import kotlinx.coroutines.flow.first
@@ -42,6 +44,7 @@ class DraftExperienceTest {
     private val sha = "draftexperienceoriginal"
     private lateinit var prior: AppSettings
     private var priorFolder = ""
+    private var priorInbox = false
     private var scenario: ActivityScenario<MainActivity>? = null
     private val draftIds = mutableListOf<String>()
 
@@ -50,6 +53,8 @@ class DraftExperienceTest {
         AppGraph.settings.setAutoRefresh(false)
         AppGraph.settings.setRepository("codex-ui-tests", "draft-experience", "main")
         priorFolder = AppGraph.settings.flow.first().captureFolder
+        priorInbox = AppGraph.settings.flow.first().captureInbox
+        AppGraph.settings.setCaptureInbox(repoId, false)
         AppGraph.settings.setCaptureFolder(repoId, "收集/网页")
         AppGraph.settings.setOnboarded(true)
         AppGraph.database.repoEntryDao().insertAll(listOf(
@@ -66,11 +71,77 @@ class DraftExperienceTest {
         AppGraph.database.repoEntryDao().deleteByRepo(repoId)
         AppGraph.contentCache.delete(sha)
         AppGraph.settings.setCaptureFolder(repoId, priorFolder)
+        AppGraph.settings.setCaptureInbox(repoId, priorInbox)
         if (prior.owner != null && prior.repo != null && prior.defaultBranch != null) {
             AppGraph.settings.setRepository(prior.owner!!, prior.repo!!, prior.defaultBranch!!, prior.canWrite)
         } else AppGraph.settings.clearRepository()
         AppGraph.settings.setOnboarded(prior.isOnboarded)
         AppGraph.settings.setAutoRefresh(prior.autoRefresh)
+    }
+
+    @Test fun openingLegacyCaptureWithoutEditingDoesNotBindItToCurrentRepo() {
+        val draft = runBlocking { AppGraph.captureDraft.create("legacy", "old") }
+        draftIds += draft.id
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        val left = java.util.concurrent.CompletableFuture<Boolean>()
+        scenario!!.onActivity { activity ->
+            val factory = viewModelFactory { initializer { QuickCaptureViewModel(SavedStateHandle(mapOf("draftId" to draft.id))) } }
+            val model = ViewModelProvider(activity, factory)[QuickCaptureViewModel::class.java]
+            model.leave { left.complete(true) }
+        }
+        assertTrue(left.get(10, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(draft, runBlocking { AppGraph.captureDraft.find(draft.id) })
+    }
+
+    @Test fun offlineFolderCreationKeepsTemplateAndTarget() {
+        org.junit.Assume.assumeFalse("Run with networking disabled", AppGraph.network.isOnline)
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        lateinit var files: FilesViewModel
+        scenario!!.onActivity { files = ViewModelProvider(it)[FilesViewModel::class.java] }
+        waitUntil { var ready = false; scenario!!.onActivity { ready = files.hasIndex }; ready }
+        val date = java.time.LocalDate.of(2026, 12, 19)
+        val saved = java.util.concurrent.CompletableFuture<String>()
+        scenario!!.onActivity {
+            files.openFolder("工作/会议")
+            files.createNote("讨论", NoteTemplate.MEETING, date, { saved.complete(it) }) {
+                saved.completeExceptionally(AssertionError("Unexpected upload"))
+            }
+        }
+        val id = saved.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        draftIds += id
+        val draft = runBlocking { AppGraph.captureDraft.find(id)!! }
+        assertEquals(repoId, draft.repoId)
+        assertEquals("工作/会议", draft.folder)
+        assertEquals("讨论", draft.name)
+        assertEquals(NoteTemplate.MEETING.render("讨论", date), draft.text)
+    }
+
+    @Test fun homeCapturePersistsBodyWithoutUploadAndReopens() {
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        click("随手记")
+        waitForText("记点什么")
+        val text = "离线记录" + java.util.UUID.randomUUID()
+        val body = waitForText("记点什么")
+        var editable: AccessibilityNodeInfo? = body
+        while (editable != null && !editable.isEditable) editable = editable.parent
+        val input = android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        check(editable?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input) == true)
+        waitForText("已保存到本机")
+        val draft = runBlocking { AppGraph.captureDraft.drafts.first().first { it.preview == text } }
+        draftIds += draft.id
+        click("完成")
+        waitForText("今日笔记")
+        val stored = runBlocking { AppGraph.captureDraft.find(draft.id)!! }
+        assertEquals(repoId, stored.repoId)
+        assertEquals("收集/网页", stored.folder)
+        assertEquals(text, stored.text)
+        click("草稿中心")
+        waitForText(defaultCaptureTitle(text))
+        click("继续处理")
+        waitForText("已保存到本机")
+        waitForText(text)
     }
 
     @Test fun stoppingActivityFlushesLatestEditorInput() {
@@ -97,9 +168,10 @@ class DraftExperienceTest {
         val draft = runBlocking { AppGraph.captureDraft.drafts.first().first { it.name == title } }
         draftIds += draft.id
         // 小屏上目录输入框可能在折叠区下方；验证落盘目录及可见的完整目标确认，不依赖屏高。
-        waitForText("内容已暂存本机")
+        waitForText("已保存到本机")
         assertEquals("收集/网页", draft.folder)
         screenshot("experience-capture.png")
+        click("使用收集箱")
         click("追加到 Inbox.md")
         waitForText("收集/网页/Inbox.md")
         screenshot("experience-capture-confirm.png")

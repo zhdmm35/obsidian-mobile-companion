@@ -31,6 +31,9 @@ class CaptureDraftStore(
         val folder: String,
         val id: String = UUID.randomUUID().toString(),
         val updatedAt: Long = System.currentTimeMillis(),
+        val repoId: String? = null,
+        val appendId: String? = null,
+        val inbox: Boolean? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -65,11 +68,31 @@ class CaptureDraftStore(
         }
     }
 
-    suspend fun create(text: String, name: String, folder: String = ""): Draft {
+    suspend fun create(text: String, name: String, folder: String = "", repoId: String? = null): Draft {
         initialize()
-        val draft = Draft(text, name, folder)
+        val draft = Draft(text, name, folder, repoId = repoId)
         dao.insert(draft.toEntity())
         return draft
+    }
+
+    /** 只更新当前会话读到的版本，不能复活已删除的草稿。正文变化后使用新的追加标记。 */
+    suspend fun save(expected: Draft?, next: Draft): Draft {
+        initialize()
+        return writes.withLock {
+            if (expected == null) {
+                dao.insert(next.toEntity())
+                return@withLock next
+            }
+            check(next.id == expected.id && dao.get(next.id) == expected.toEntity())
+            check(expected.repoId == null || next.repoId == expected.repoId)
+            if (expected == next) return@withLock expected
+            val saved = next.copy(
+                updatedAt = maxOf(System.currentTimeMillis(), expected.updatedAt + 1),
+                appendId = if (expected.text == next.text) expected.appendId else UUID.randomUUID().toString(),
+            )
+            check(dao.replace(saved.toEntity()) == 1)
+            saved
+        }
     }
 
     suspend fun update(id: String, name: String, folder: String): Boolean {
@@ -86,6 +109,6 @@ class CaptureDraftStore(
         }
     }
 
-    private fun Draft.toEntity() = CaptureDraftEntity(id, text, name, folder, updatedAt)
-    private fun CaptureDraftEntity.toDraft() = Draft(text, name, folder, id, updatedAt)
+    private fun Draft.toEntity() = CaptureDraftEntity(id, text, name, folder, updatedAt, repoId, appendId, inbox)
+    private fun CaptureDraftEntity.toDraft() = Draft(text, name, folder, id, updatedAt, repoId, appendId, inbox)
 }

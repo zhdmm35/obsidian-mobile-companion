@@ -27,6 +27,11 @@ class CaptureDraftStoreTest {
             check(draft.id !in rows.value)
             rows.value = rows.value + (draft.id to draft)
         }
+        override suspend fun replace(draft: CaptureDraftEntity): Int {
+            if (draft.id !in rows.value) return 0
+            rows.value = rows.value + (draft.id to draft)
+            return 1
+        }
         override suspend fun importLegacy(drafts: List<CaptureDraftEntity>) {
             drafts.forEach { if (it.id !in rows.value) insert(it) }
         }
@@ -37,10 +42,24 @@ class CaptureDraftStoreTest {
             return 1
         }
         override suspend fun deleteIfUnchanged(id: String, text: String, name: String, folder: String, updatedAt: Long): Int {
-            if (rows.value[id] != CaptureDraftEntity(id, text, name, folder, updatedAt)) return 0
+            if (rows.value[id]?.copy(repoId = null, appendId = null, inbox = null) != CaptureDraftEntity(id, text, name, folder, updatedAt)) return 0
             rows.value = rows.value - id
             return 1
         }
+    }
+
+    @Test fun editingPreservesRepoAndRejectsStaleWrites() = runTest {
+        val dao = MemoryDao()
+        val store = CaptureDraftStore(MemoryPreferences(), dao)
+        val first = store.create("原文", "记录", "工作", "o/r")
+        val edited = store.save(first, first.copy(text = "修改", inbox = true))
+        assertNotNull(edited.appendId)
+        assertEquals(edited, store.find(first.id))
+        assertFalse(store.clearIfUnchanged(first))
+        assertTrue(runCatching { store.save(first, first) }.isFailure)
+        assertTrue(runCatching { store.save(edited, edited.copy(repoId = "other/r")) }.isFailure)
+        assertTrue(store.clearIfUnchanged(edited))
+        assertTrue(runCatching { store.save(edited, edited) }.isFailure)
     }
 
     @Test fun savedDraftRestoresIdentityAndContent() = runTest {

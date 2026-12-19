@@ -13,6 +13,19 @@ import kotlinx.coroutines.cancelAndJoin
 
 /** 搜索正文匹配：子串命中 / 计数 / 排序 / 摘要窗口（计数与摘要同在折叠文本上）。 */
 class ContentSearchTest {
+    @Test fun firstResultArrivesBeforeNextLoadAndFinalOrderIsByCount() = runTest {
+        val batches = mutableListOf<List<ContentMatch>>()
+        val results = searchCachedContents(listOf(entry("a.md"), entry("b.md")), "中文 词",
+            onBatch = { batches.add(it) }) {
+            if (it.path == "b.md") {
+                assertEquals("a.md", batches.single().single().entry.path)
+                "中文 词 中文 词"
+            } else "中文\n词"
+        }
+        assertEquals(listOf(2, 1), results.map { it.count })
+        assertEquals(1, batches.first().size)
+    }
+
 
     @Test fun unicodeCaseMatching_keepsPlatformIgnoreCaseSemantics() {
         val body = (0..65535).filter { !it.toChar().isSurrogate() }.joinToString("|") { it.toChar().toString() }

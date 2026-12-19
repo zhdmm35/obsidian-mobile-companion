@@ -172,12 +172,14 @@ class OnboardingViewModel : ViewModel() {
     }
 
     fun selectRepo(repo: GithubRepo) {
+        urlInput = ""
+        urlError = null
         selectedRepo = repo
         repoDetail = null
         viewModelScope.launch {
             // metadata 读取（default_branch）；失败不阻塞 —— Download 阶段会重试
             when (val r = AppGraph.githubRemote.getRepository(repo.owner, repo.name)) {
-                is com.obsidiancompanion.data.github.GitHubResult.Ok -> repoDetail = r.value
+                is com.obsidiancompanion.data.github.GitHubResult.Ok -> if (selectedRepo === repo) repoDetail = r.value
                 else -> Unit
             }
         }
@@ -185,7 +187,20 @@ class OnboardingViewModel : ViewModel() {
 
     fun retryRepos() = loadRepos()
 
+    fun onScan(value: String?) {
+        val config = value?.let(::parsePhoneConfig)
+        if (config == null) {
+            urlError = "无法读取手机配置，请扫描 VaultSync 二维码或粘贴配置。"
+            return
+        }
+        onUrlChange(value)
+    }
+
     fun onUrlChange(value: String) {
+        if (value != urlInput) {
+            selectedRepo = null
+            repoDetail = null
+        }
         urlInput = value
         if (urlError != null) urlError = null
     }
@@ -196,7 +211,10 @@ class OnboardingViewModel : ViewModel() {
      * 失败给出分类原因，测不出原因就如实说未知，不误报。
      */
     fun addRepoByUrl(onAdded: () -> Unit) {
-        val parsed = parseRepoInput(urlInput)
+        if (urlChecking) return
+        val input = urlInput
+        val phone = parsePhoneConfig(input)
+        val parsed = if (phone != null) phone.owner to phone.repo else parseRepoInput(input)
         if (parsed == null) {
             urlError = "无法识别这个地址，示例：https://github.com/owner/repo"
             return
@@ -205,18 +223,23 @@ class OnboardingViewModel : ViewModel() {
         urlChecking = true
         urlError = null
         viewModelScope.launch {
-            when (val r = AppGraph.githubRemote.getRepository(owner, repo)) {
+            val r = AppGraph.githubRemote.getRepository(owner, repo)
+            urlChecking = false
+            if (input != urlInput) return@launch
+            when (r) {
                 is com.obsidiancompanion.data.github.GitHubResult.Ok -> {
+                    if (phone != null && phone.branch != r.value.defaultBranch) {
+                        urlError = "电脑使用 " + phone.branch + "，手机只支持默认分支 " + r.value.defaultBranch + "。请先核对电脑分支。"
+                        return@launch
+                    }
                     selectedRepo = r.value
                     repoDetail = r.value
-                    urlChecking = false
                     onAdded()
                 }
                 is com.obsidiancompanion.data.github.GitHubResult.Fail -> {
-                    urlChecking = false
                     urlError = r.error.repoAccessMessage()
                 }
-                is com.obsidiancompanion.data.github.GitHubResult.NotModified -> urlChecking = false
+                is com.obsidiancompanion.data.github.GitHubResult.NotModified -> Unit
             }
         }
     }

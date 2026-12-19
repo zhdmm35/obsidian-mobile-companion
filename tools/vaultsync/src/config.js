@@ -31,6 +31,7 @@ export function loadConfig(configPath) {
 
   return {
     file,
+    pendingPreview: raw.pendingPreview === true,
     vaultPath,
     debounceSeconds,
     pollMinutes,

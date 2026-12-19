@@ -267,8 +267,26 @@ fun OnboardingRepoScreen(
         }
 
         Spacer(Modifier.height(18.dp))
+        val scan = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            if (result.resultCode == android.app.Activity.RESULT_OK) {
+                sharedViewModel.onScan(result.data?.getStringExtra("SCAN_RESULT"))
+            }
+        }
+        SecondaryButton(text = "扫码导入电脑配置", small = true, onClick = {
+            try {
+                scan.launch(android.content.Intent("com.google.zxing.client.android.SCAN").putExtra("SCAN_MODE", "QR_CODE_MODE"))
+            } catch (_: SecurityException) {
+                sharedViewModel.onScan(null)
+            } catch (_: android.content.ActivityNotFoundException) {
+                sharedViewModel.onScan(null)
+            }
+        })
+        val phone = parsePhoneConfig(sharedViewModel.urlInput)
         Text(
-            "列表里没有？直接粘贴仓库链接",
+            if (phone == null) "也可用系统相机扫码，复制手机配置或仓库地址粘贴到下方"
+            else "电脑仓库 · ${phone.owner}/${phone.repo}   分支 · ${phone.branch}，点击添加验证",
             style = AppTypography.caption,
             color = AppColors.textTertiary,
         )

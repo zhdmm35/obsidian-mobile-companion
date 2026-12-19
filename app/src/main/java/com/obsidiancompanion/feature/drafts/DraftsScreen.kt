@@ -160,10 +160,10 @@ fun DraftsScreen(
                     onDiscard = { viewModel.prepareDiscard(draft, null, { e, share -> deletingEdit = e; deletingShare = share }, onShowSnackbar) },
                 )
             }
-            if (state.shares.isNotEmpty()) item { Text("分享收集 · ${state.shares.size}", style = AppTypography.rowTitleSmall) }
+            if (state.shares.isNotEmpty()) item { Text("随手记与分享 · ${state.shares.size}", style = AppTypography.rowTitleSmall) }
             items(state.shares, key = { "share:${it.id}" }) { draft ->
                 DraftCard(
-                    title = draft.name.ifBlank { "快速收集" },
+                    title = draft.name.ifBlank { com.obsidiancompanion.feature.capture.defaultCaptureTitle(draft.preview) },
                     detail = draft.folder.ifBlank { "根目录" },
                     text = draft.preview,
                     updatedAt = draft.updatedAt,

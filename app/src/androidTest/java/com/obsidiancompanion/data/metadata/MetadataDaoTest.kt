@@ -229,9 +229,9 @@ class MetadataDaoTest {
         context.deleteDatabase(name)
         try {
             seedHistoricalDatabase(name, 2)
-            migrationHelper.runMigrationsAndValidate(name, 4, true, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4).close()
+            migrationHelper.runMigrationsAndValidate(name, 5, true, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).close()
             Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4).build().let { upgraded ->
+                .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).build().let { upgraded ->
                     try {
                         assertEquals("sha", upgraded.repoEntryDao().get("o/r", "A.md")!!.blobSha)
                         assertTrue(upgraded.noteMetadataDao().observeOne("o/r", "A.md").first()!!.isFavorite)
@@ -252,10 +252,10 @@ class MetadataDaoTest {
         context.deleteDatabase(name)
         try {
             seedHistoricalDatabase(name, 1)
-            migrationHelper.runMigrationsAndValidate(name, 4, true,
-                AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4).close()
+            migrationHelper.runMigrationsAndValidate(name, 5, true,
+                AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).close()
             Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4).build().let { upgraded ->
+                .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).build().let { upgraded ->
                     try {
                         assertEquals("sha", upgraded.repoEntryDao().get("o/r", "A.md")!!.blobSha)
                         assertTrue(upgraded.noteMetadataDao().observeOne("o/r", "A.md").first()!!.isFavorite)
@@ -274,9 +274,9 @@ class MetadataDaoTest {
         context.deleteDatabase(name)
         try {
             seedHistoricalDatabase(name, 3)
-            migrationHelper.runMigrationsAndValidate(name, 4, true, AppDatabase.MIGRATION_3_4).close()
+            migrationHelper.runMigrationsAndValidate(name, 5, true, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).close()
             val upgraded = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_3_4).build()
+                .addMigrations(AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).build()
             try {
                 val metadata = upgraded.noteMetadataDao().get("o/r", "A.md")!!
                 assertTrue(metadata.isFavorite)
@@ -289,6 +289,28 @@ class MetadataDaoTest {
                 assertTrue(upgraded.noteMetadataDao().get("o/r", "A.md")!!.isFavorite)
                 assertEquals(4, upgraded.noteMetadataDao().get("o/r", "A.md")!!.readingItemIndex)
             } finally { upgraded.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test fun migrationFromVersion4KeepsCaptureAndAllowsEditing() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val name = "capture-v4-test.db"
+        context.deleteDatabase(name)
+        try {
+            migrationHelper.createDatabase(name, 4).use {
+                it.execSQL("INSERT INTO capture_drafts VALUES ('old', 'text', 'name', '', 1)")
+            }
+            migrationHelper.runMigrationsAndValidate(name, 5, true, AppDatabase.MIGRATION_4_5).close()
+            val db = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
+            try {
+                val dao = db.captureDraftDao()
+                val old = dao.get("old")!!
+                assertNull(old.repoId)
+                assertEquals("text", old.text)
+                val edited = old.copy(text = "新版", repoId = "o/r", inbox = true)
+                assertEquals(1, dao.replace(edited))
+                assertEquals(edited, dao.get("old"))
+            } finally { db.close() }
         } finally { context.deleteDatabase(name) }
     }
 

@@ -59,18 +59,26 @@ fun searchContents(snapshot: List<Pair<RepoEntryEntity, String>>, query: String)
 suspend fun searchCachedContents(
     entries: List<RepoEntryEntity>,
     query: String,
+    onBatch: suspend (List<ContentMatch>) -> Unit = {},
     loadContent: suspend (RepoEntryEntity) -> String?,
 ): List<ContentMatch> {
     val q = normalizeContentQuery(query)
     if (q.isEmpty()) return emptyList()
     val context = currentCoroutineContext()
     val matches = mutableListOf<ContentMatch>()
+    var nextBatch = 1
     for (entry in entries) {
         context.ensureActive()
         if (entry.kind != EntryKind.MARKDOWN) continue
         val content = loadContent(entry) ?: continue
         context.ensureActive()
-        matchContent(entry, content, q) { context.ensureActive() }?.let(matches::add)
+        matchContent(entry, content, q) { context.ensureActive() }?.let { match ->
+            matches.add(match)
+            if (matches.size == nextBatch) {
+                onBatch(matches.toList())
+                nextBatch = (nextBatch * 2).coerceAtMost(nextBatch + 128)
+            }
+        }
     }
     context.ensureActive()
     return matches.sortedWith(matchOrder)
@@ -78,6 +86,8 @@ suspend fun searchCachedContents(
 
 private fun matchContent(entry: RepoEntryEntity, content: String, q: String,
     checkActive: () -> Unit = {}): ContentMatch? {
+    // 折叠空白不会改变首个非空白词。未命中时跳过整篇复制和逐字符归一化。
+    if (!content.contains(q.substringBefore(' '), ignoreCase = true)) return null
     val flat = collapseContentWhitespace(content, checkActive)
     var first = -1
     var count = 0

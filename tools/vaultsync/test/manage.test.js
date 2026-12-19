@@ -64,3 +64,23 @@ test('daemon management: manual sync uses existing daemon, pause/resume, gracefu
   assert.equal(stopped.paused, true);
   await exited;
 });
+
+test('cancelled preview blocks a previous startup and manual sync cannot grant ongoing approval', async t => {
+  const { tool, vault, run } = await sandbox(t);
+  const config = path.join(tool, 'vaultsync.config.json');
+  const { saveVault } = await import('../src/onboarding.js');
+  await saveVault(config, { vaultPath: vault });
+  const entry = path.join(tool, 'src/index.js');
+  await assert.rejects(exec(process.execPath, [entry], { timeout: 10000 }), e => /尚未确认/.test(e.stderr));
+  await assert.rejects(run('sync'), e => /重新预览/.test(e.stdout));
+  await assert.rejects(git(vault, ['rev-parse', 'HEAD']));
+  const { key } = await run('preview');
+  const input = path.join(tool, 'choice.json');
+  await writeFile(input, JSON.stringify({ key }));
+  await exec(process.execPath, [path.join(tool, 'src/manage.js'), 'sync', input]);
+  assert.equal(await git(vault, ['status', '--porcelain']), '');
+  assert.equal(JSON.parse(await readFile(config, 'utf8')).pendingPreview, true);
+  await git(vault, ['remote', 'rename', 'origin', 'notes']);
+  await git(vault, ['update-ref', '-d', 'refs/remotes/notes/main']);
+  assert.equal((await run('doctor')).config.remote, 'notes');
+});

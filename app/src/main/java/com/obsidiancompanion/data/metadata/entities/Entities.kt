@@ -84,6 +84,9 @@ data class CaptureDraftEntity(
     val name: String,
     val folder: String,
     val updatedAt: Long,
+    val repoId: String? = null,
+    val appendId: String? = null,
+    val inbox: Boolean? = null,
 )
 
 data class CaptureDraftSummary(val id: String, val name: String, val folder: String, val preview: String, val updatedAt: Long)

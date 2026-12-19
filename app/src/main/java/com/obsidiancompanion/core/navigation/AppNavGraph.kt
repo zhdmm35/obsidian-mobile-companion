@@ -217,6 +217,7 @@ fun AppNavGraph() {
             // ── Main tabs ────────────────────────────────────────────
             composable(Routes.HOME) {
                 HomeScreen(
+                    onCapture = { navController.navigate("capture") },
                     onOpenNote = { openNote(it) },
                     onOpenEditor = { path -> navController.navigate(Routes.editor(URLEncoder.encode(path, "UTF-8"))) },
                     onOpenSearch = { navigateToTab(Routes.SEARCH) },
@@ -229,6 +230,7 @@ fun AppNavGraph() {
             }
             composable(Routes.FILES) {
                 FilesScreen(
+                    onCapture = { navController.navigate(Routes.capture(it)) },
                     onOpenNote = { openNote(it) },
                     onOpenImage = { openViewer(it) },
                     onAttachmentTap = { showSnackbar("V1 仅支持阅读 Markdown 笔记") },

@@ -80,6 +80,36 @@ class ReadingExperienceTest {
     }
 
     @Test
+    fun offlineStatesResolveSharedBodyRelativeToEachPath() = runBlocking {
+        val body = "offlinefolderbody"
+        val image = "offlinefolderimage"
+        fun item(path: String, kind: EntryKind, blob: String) = RepoEntryEntity(
+            repoId, path, path.substringAfterLast('/'), path.substringBeforeLast('/'), kind, blob, null, null)
+        val tree = listOf(
+            item("a/n.md", EntryKind.MARKDOWN, body), item("a/copy.md", EntryKind.MARKDOWN, body),
+            item("b/n.md", EntryKind.MARKDOWN, body), item("a/p.png", EntryKind.IMAGE, image),
+            item("b/p.png", EntryKind.IMAGE, "missingimage"), item("other/x.png", EntryKind.IMAGE, image),
+        )
+        val bytes = "![p](p.png) ![x](other/x.png)".toByteArray()
+        try {
+            AppGraph.contentCache.put(body, bytes)
+            AppGraph.contentCache.put(image, byteArrayOf(1, 2))
+            suspend fun states() = AppGraph.offlineFolders.states(repoId, "", listOf("a", "b"), tree)
+            val first = states()
+            assertEquals(4, first.getValue("a").cached)
+            assertEquals(bytes.size + 2L, first.getValue("a").bytes)
+            assertEquals(2, first.getValue("b").cached)
+            assertEquals(3, first.getValue("b").total)
+            assertEquals(first, states())
+            AppGraph.contentCache.delete(body)
+            assertEquals(1, states().getValue("a").cached)
+        } finally {
+            AppGraph.contentCache.delete(body)
+            AppGraph.contentCache.delete(image)
+        }
+    }
+
+    @Test
     fun searchReportsCachedCoverageAndLinksToFolderDownloads() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         click("搜索笔记……")

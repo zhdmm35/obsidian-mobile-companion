@@ -45,17 +45,18 @@ import com.obsidiancompanion.data.repository.NoteSaveResult
 import com.obsidiancompanion.data.repository.OfflineFolderManager
 import com.obsidiancompanion.util.Format
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
  * 文件浏览器（§25）：完全基于 Tree Cache，进入文件夹不发起任何网络请求。
  * 路径栈保存在 ViewModel（切 tab / 进程重建后保留层级）。
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class FilesViewModel : ViewModel() {
     var folderStates by mutableStateOf<Map<String, OfflineFolderManager.FolderState>>(emptyMap())
         private set
@@ -77,13 +78,19 @@ class FilesViewModel : ViewModel() {
 
     init {
         viewModelScope.launch {
-            AppGraph.settings.flow.flatMapLatest { s ->
-                repoId = s.repoId
-                s.repoId?.let { AppGraph.indexRepository.observeTree(it) } ?: flowOf(emptyList())
-            }.collect {
-                tree = it
-                childrenByParent = indexByParent(it)
-                refreshFolderStates()
+            AppGraph.settings.flow.map { it.repoId }.distinctUntilChanged().collectLatest { id ->
+                // 切仓后先撤下旧目录，避免异步索引完成前把旧路径用于新仓库。
+                statusJob?.cancel()
+                folderStates = emptyMap()
+                tree = emptyList()
+                childrenByParent = emptyMap()
+                pathSegments = emptyList()
+                repoId = id
+                if (id != null) AppGraph.indexRepository.observeTree(id).collectLatest { entries ->
+                    val index = withContext(Dispatchers.Default) { indexByParent(entries) }
+                    tree = entries
+                    childrenByParent = index
+                }
             }
         }
         viewModelScope.launch {
@@ -113,11 +120,11 @@ class FilesViewModel : ViewModel() {
         statusJob?.cancel()
         val id = repoId ?: return
         val snapshot = tree
+        val parent = currentPath
+        val folders = entries().filter { it.kind == EntryKind.DIRECTORY }.map { it.path }
         statusJob = viewModelScope.launch {
-            folderStates = childrenByParent[currentPath.ifEmpty { null }].orEmpty()
-                .filter { it.kind == EntryKind.DIRECTORY }.associate { entry ->
-                entry.path to AppGraph.offlineFolders.state(id, entry.path, snapshot)
-            }
+            val states = AppGraph.offlineFolders.states(id, parent, folders, snapshot)
+            if (id == repoId && parent == currentPath && snapshot === tree) folderStates = states
         }
     }
 
@@ -156,7 +163,7 @@ class FilesViewModel : ViewModel() {
      * 在当前目录按模板新建 Markdown 并打开 Editor（§写路径与 Editor 同一收敛语义：
      * 成功 → 异步 refreshTree 补齐整树；同名 → 内联错误；绝不覆盖已有文件）。
      */
-    fun createNote(rawName: String, template: NoteTemplate, date: java.time.LocalDate, onCreated: (String) -> Unit) {
+    fun createNote(rawName: String, template: NoteTemplate, date: java.time.LocalDate, onCapture: (String) -> Unit, onCreated: (String) -> Unit) {
         val fileName = sanitizeNoteName(rawName)
         if (fileName == null) {
             createError = "名字不可用：不能为空，不含 / \\ :，也不以 . 开头"
@@ -166,15 +173,17 @@ class FilesViewModel : ViewModel() {
         val targetRepo = repoId ?: return
         val path = if (folder.isEmpty()) fileName else "$folder/$fileName"
         if (createInFlight) return
-        if (!AppGraph.network.isOnline) {
-            createError = "当前离线，无法新建笔记"
-            return
-        }
         createInFlight = true
         createError = null
         viewModelScope.launch {
             try {
-                when (val r = AppGraph.noteRepository.createNote(path, template.render(fileName.dropLast(3), date), expectedRepoId = targetRepo)) {
+                val body = template.render(fileName.dropLast(3), date)
+                if (!AppGraph.network.isOnline) {
+                    val draft = AppGraph.captureDraft.create(body, fileName.dropLast(3), folder, targetRepo)
+                    onCapture(draft.id)
+                    return@launch
+                }
+                when (val r = AppGraph.noteRepository.createNote(path, body, expectedRepoId = targetRepo)) {
                     is NoteSaveResult.Saved -> {
                         AppGraph.appScope.launch { AppGraph.indexRepository.refreshTree(force = true) }
                         onCreated(path)
@@ -197,10 +206,10 @@ class FilesViewModel : ViewModel() {
         createError = null
     }
 
-    fun openFolder(fullPath: String) { pathSegments = fullPath.split("/"); refreshFolderStates() }
-    fun pop() { pathSegments = pathSegments.dropLast(1); refreshFolderStates() }
-    fun navigateTo(index: Int) { pathSegments = if (index < 0) emptyList() else pathSegments.take(index + 1); refreshFolderStates() }
-    fun reset() { pathSegments = emptyList(); refreshFolderStates() }
+    fun openFolder(fullPath: String) { pathSegments = fullPath.split("/") }
+    fun pop() { pathSegments = pathSegments.dropLast(1) }
+    fun navigateTo(index: Int) { pathSegments = if (index < 0) emptyList() else pathSegments.take(index + 1) }
+    fun reset() { pathSegments = emptyList() }
 }
 
 /** 目录浏览索引：按 parentPath 分组并预排序（文件夹在前 + 名称字典序），一次构建全目录复用。纯函数，可单测。 */
@@ -213,6 +222,7 @@ internal fun indexByParent(tree: List<RepoEntryEntity>): Map<String?, List<RepoE
 /** 文件浏览页（原型 renderFiles）：返回 + 面包屑 + 文件夹/文件/附件行 + 空文件夹态 + 新建笔记 */
 @Composable
 fun FilesScreen(
+    onCapture: (String) -> Unit,
     onOpenNote: (String) -> Unit,
     onOpenImage: (String) -> Unit,
     onAttachmentTap: () -> Unit,
@@ -224,7 +234,10 @@ fun FilesScreen(
     LaunchedEffect(viewModel.tree, viewModel.pathSegments) {
         if (viewModel.pathSegments.isNotEmpty()) {
             val current = viewModel.currentPath
-            if (viewModel.tree.none { it.path == current }) viewModel.reset()
+            if (viewModel.tree.none { it.path == current }) {
+                viewModel.reset()
+                return@LaunchedEffect
+            }
         }
         viewModel.refreshFolderStates()
     }
@@ -247,7 +260,10 @@ fun FilesScreen(
             creating = viewModel.createInFlight,
             error = viewModel.createError,
             onCreate = { raw, template, date ->
-                viewModel.createNote(raw, template, date) { path ->
+                viewModel.createNote(raw, template, date, onCapture = {
+                    showCreateDialog = false
+                    onCapture(it)
+                }) { path ->
                     showCreateDialog = false
                     onOpenEditor(path) // 创建成功直接进入编辑 —— 「随手记一笔」不打断
                 }

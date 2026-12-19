@@ -28,6 +28,8 @@ class OfflineFolderManagerTest {
             entry("Work/file.pdf", EntryKind.PDF),
             entry("Workspace/other.md", EntryKind.MARKDOWN),
         )
+        assertEquals(offlineFolderMembers("Work", tree), groupFolderMembers("", tree)["Work"])
+        assertEquals(listOf(tree[1]), groupFolderMembers("Work", tree)["Work/Child"])
         assertEquals(listOf("Work/note.md", "Work/Child/photo.png"), offlineFolderMembers("Work", tree).map { it.path })
     }
 

@@ -6,6 +6,13 @@ import org.junit.Test
 
 /** 仓库地址粘贴解析：owner/repo 提取、后缀与多余路径段剥离、非法输入拒绝。 */
 class RepoUrlParserTest {
+    @Test fun phoneConfigValidatesVersionAndBranch() {
+        assertEquals(PhoneConfig("owner", "my.notes", "notes/中文"),
+            parsePhoneConfig("vaultsync:v1:owner/my.notes:notes%2F%E4%B8%AD%E6%96%87"))
+        for (bad in listOf("vaultsync:v2:o/r:main", "vaultsync:v1:a@b/r:main",
+            "vaultsync:v1:o/r:%", "vaultsync:v1:o/r:%0A", "vaultsync:v1:o/r:")) assertNull(parsePhoneConfig(bad))
+    }
+
 
     @Test
     fun `owner slash repo shorthand`() {
