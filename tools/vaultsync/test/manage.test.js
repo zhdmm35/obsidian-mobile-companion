@@ -84,3 +84,9 @@ test('cancelled preview blocks a previous startup and manual sync cannot grant o
   await git(vault, ['update-ref', '-d', 'refs/remotes/notes/main']);
   assert.equal((await run('doctor')).config.remote, 'notes');
 });
+
+test('confirmed CLI config supports one-shot sync after daemon exit', async t => {
+  const { run, vault } = await sandbox(t);
+  assert.equal((await run('sync')).result.ok, true);
+  assert.equal(await git(vault, ['status', '--porcelain']), '');
+});

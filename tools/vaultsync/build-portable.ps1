@@ -20,9 +20,18 @@ if (!$Light) {
 New-Item -ItemType Directory -Path "$destination/runtime" -Force | Out-Null
 Copy-Item -LiteralPath $node -Destination "$destination/runtime/node.exe"
 New-Item -ItemType Directory -Path "$destination/runtime/git" -Force | Out-Null
-foreach ($item in @('bin', 'cmd', 'etc', 'mingw64', 'usr', 'LICENSE.txt')) {
+foreach ($item in @('bin', 'cmd', 'mingw64', 'usr', 'LICENSE.txt')) {
     Copy-Item -LiteralPath (Join-Path $gitRoot $item) -Destination "$destination/runtime/git" -Recurse
 }
+# Avoid shipping host-specific DNS, mount tables, credentials or absolute Git installation paths.
+$etc = Join-Path $destination 'runtime/git/etc'
+New-Item -ItemType Directory -Path $etc | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $gitRoot 'etc') |
+    Where-Object { $_.Name -notin @('hosts','mtab','gitconfig','install-options.txt','passwd','group') } |
+    Copy-Item -Destination $etc -Recurse -Exclude 'ssh_host_*'
+@('[http]', '    sslBackend = schannel', '[credential]', '    helper = manager',
+  '[core]', '    autocrlf = true', '[init]', '    defaultBranch = main') |
+    Set-Content -LiteralPath (Join-Path $etc 'gitconfig') -Encoding ASCII
 # Node's distribution license includes notices for its bundled dependencies.
 $nodeRoot = Split-Path $node
 $nodeLicense = Join-Path $nodeRoot 'LICENSE'

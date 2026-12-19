@@ -100,8 +100,14 @@ async function main() {
       if (existsSync(PAUSE_FILE)) throw new Error('请先恢复自动同步，再点击立即同步。');
       await writeFile(`${PID_FILE}.sync`, 'sync');
     } else {
-      await verifyPreview(loadConfig().vaultPath, input.key);
-      await exec(process.execPath, [path.join(TOOL_DIR, 'src/index.js'), '--once', '--preview-key', input.key], { cwd: TOOL_DIR, timeout: 1200000, windowsHide: true });
+      if (input.runningOnly) throw new Error('后台已退出，请重新预览并确认同步范围。');
+      const config = loadConfig();
+      const args = [path.join(TOOL_DIR, 'src/index.js'), '--once'];
+      if (config.pendingPreview || input.key) {
+        await verifyPreview(config.vaultPath, input.key);
+        args.push('--preview-key', input.key);
+      }
+      await exec(process.execPath, args, { cwd: TOOL_DIR, timeout: 1200000, windowsHide: true });
       return status();
     }
     for (let i = 0; i < 600; i++) {

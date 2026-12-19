@@ -66,7 +66,7 @@ Label '启用后会上传目录内未被 Git 忽略的文件，请核对目录�
 Button '检查并保存配置' 24 432 190 { Run-Action 'configure' @{ vaultPath = $vault.Text; repository = $repo.Text; mode = @('existing', 'download')[$mode.SelectedIndex]; name = $name.Text; email = $email.Text } }
 Button '4  预览并启用同步' 224 432 210 { Request-Preview 'enable' }
 Button '刷新状态' 444 432 115 { Run-Action 'status' }
-Button '立即同步' 569 432 125 { if ($script:running) { Run-Action 'sync' } else { Request-Preview 'sync' } }
+Button '立即同步' 569 432 125 { if ($script:running) { Run-Action 'sync' @{ runningOnly = $true } } else { Request-Preview 'sync' } }
 Button '暂停' 24 480 100 { Run-Action 'pause' }
 Button '恢复' 134 480 100 { Run-Action 'resume' }
 Button '退出后台' 244 480 130 { Run-Action 'stop' }
@@ -214,7 +214,7 @@ $timer.Add_Tick({
     if ($decision -eq 'OK') { Run-Action $script:nextAction @{ key = $result.data.key } }
     elseif ($decision -eq 'Retry') { Run-Action 'preview' }
     elseif ($action -eq 'configure' -and $result.ok) { Request-Preview 'enable' }
-    elseif ($action -eq 'enable' -and $result.ok) { Run-Action 'sync' }
+    elseif ($action -eq 'enable' -and $result.ok) { Run-Action 'sync' @{ runningOnly = $true } }
 })
 $form.Add_FormClosing({
     if ($script:task) { $_.Cancel = $true; $output.Text += "`r`n请等待当前操作结束再关闭窗口。" }

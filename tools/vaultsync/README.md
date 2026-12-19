@@ -26,7 +26,7 @@ Vault 文件变化后自动 commit + push，同时定时拉取手机推上来的
 
 ### Windows 图形配置（推荐）
 
-已有 Node.js 20+ 和 Git（在 PATH 中可用）时，请下载 Release 的 `VaultSync-v0.2.0-windows-light.zip`。轻量包包含脚本和依赖，使用本机运行环境，无需 npm install。启动窗口检查 Node.js、Git 命令是否存在，缺少时提示使用完整包。完整包自带运行环境，优先使用包内版本，适合未安装或希望固定运行版本的用户。
+已有 Node.js 20+ 和 Git（在 PATH 中可用）时，请下载 Release 的 `VaultSync-v0.3.0-windows-light.zip`。轻量包包含脚本和依赖，使用本机运行环境，无需 npm install。启动窗口检查 Node.js、Git 命令是否存在，缺少时提示使用完整包。完整包自带运行环境，优先使用包内版本，适合未安装或希望固定运行版本的用户。
 
 使用便携包：解压到一个固定目录，双击 **VaultSync.vbs**（也可使用 VaultSync.cmd），无需安装 Node.js、Git 或编辑 JSON。请先解压，不能直接在压缩包内启动；启用自启后不要移动这个目录，移动后需重新启用。
 
